@@ -23,6 +23,7 @@ struct ThermalForge: ParsableCommand {
             Discover.self,
             Watch.self,
             Calibrate.self,
+            Sweep.self,
             Log.self,
             Install.self,
             Uninstall.self,
@@ -598,6 +599,81 @@ struct Calibrate: ParsableCommand {
         if runner.logPath != nil {
             print("The CSV log contains every sensor reading taken during calibration.")
         }
+    }
+}
+
+// MARK: - Sweep
+
+struct Sweep: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "sweep",
+        abstract: "Record a fixed-load fan sweep to CSV, for calibrating on a metric chosen from the data",
+        discussion: """
+            Runs as your own user, through the daemon: fan holds are supervised, so the daemon gives
+            the fans back to Apple within about 15 seconds if this process dies, and its thermal floor
+            stays armed. Quit the menu bar app first. The load is a ladder of busy threads at full
+            fans, then a fixed dwell at each fan level, then a repeat at 100% to check for drift.
+            Every temperature key is logged. About 25 minutes at full speed.
+            """
+    )
+
+    @Option(name: .long, help: "CSV to write (default: sweep_<time>.csv in ~/Library/Application Support/ThermalForge)")
+    var out: String?
+
+    @Option(name: .long, help: "Seconds to hold each fan level")
+    var dwell: Double = 180
+
+    @Option(name: .long, help: "Seconds per load-ladder step")
+    var ladderSeconds: Double = 60
+
+    func run() throws {
+        guard geteuid() != 0 else {
+            throw ValidationError("Run this as your own user, not root: the daemon owns the fans and checks who is asking.")
+        }
+        if SystemTools.processRunning(uid: getuid()) == true {
+            throw ValidationError("Quit the ThermalForge menu bar app first: two supervisors would fight over the fans.")
+        }
+        setvbuf(stdout, nil, _IOLBF, 0)
+
+        let location = UserDataLocation.current
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = out.map { URL(fileURLWithPath: $0) }
+            ?? location.appSupport.appendingPathComponent("sweep_\(stamp).csv")
+
+        var config = FixedLoadSweep.Config()
+        config.dwellSeconds = dwell
+        config.ladderSeconds = ladderSeconds
+
+        let fc = try FanControl()
+        let sweep = FixedLoadSweep(fanControl: fc, config: config, outURL: url) { print($0) }
+
+        var sources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
+            source.setEventHandler {
+                print("\nInterrupted: stopping the load and returning the fans to Apple.")
+                sweep.release()
+                Darwin.exit(130)
+            }
+            source.resume()
+            sources.append(source)
+        }
+
+        print("ThermalForge fixed-load sweep: about 25 minutes, fans loud, machine busy. Ctrl-C returns the fans to Apple.")
+        var failure: Error?
+        do {
+            if try sweep.run() != nil { sweep.coolDown() }
+        } catch {
+            failure = error
+        }
+        sweep.release()
+        withExtendedLifetime(sources) {}
+        if let failure {
+            print("Sweep ended early: \(failure). The partial log is still at \(url.path)")
+            throw ExitCode.failure
+        }
+        print("Done. Log: \(url.path)")
     }
 }
 
