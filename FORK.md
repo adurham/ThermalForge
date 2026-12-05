@@ -9,7 +9,7 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 | Machine | What runs | Built from |
 |---|---|---|
 | MacBook Pro (M4 Max) | menu bar app + root daemon (`setup.sh`) | `a210a9d` |
-| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch` | `8b53163` |
+| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated | `8b53163` (binary), `smart.json` + plist from `main` |
 
 Not on `main`: `intel-phase1` (old, diverged).
 
@@ -18,6 +18,28 @@ Not on `main`: `intel-phase1` (old, diverged).
 macOS logged the menu bar click reaching it, but the menu never opened. Quitting it and relaunching
 with plain `-g` fixed it (confirmed by Adam's click, not by any log). `-g` alone does not take
 focus. The cause is inferred from that one before/after, not traced in the code.
+
+---
+
+## 2026-12-05 — Smart on the Studios, calibrated; calibration fixes; the MacBook can't be calibrated (`06696f9`, `7c76bf0`, `ad58f5d`, `e904463`)
+
+**Symptom.** Adam asked for a calibration and Smart mode on all three machines. The Studios ran the
+hand-built `exo.json` curve; the MacBook runs Smart on its default curve.
+
+**Fix.**
+- `Scripts/headless/smart.json` (the built-in Smart profile as a file; `HeadlessProfileTests` pins it to `FanProfile.smart`) and a plist that runs it, with `HOME=/var/root` so the daemon and a root `thermalforge calibrate` share one calibration file. `exo.json` stays as the fallback.
+- Calibrator, so a failed run can't pass for a good one: it refuses to save a curve that fails `validationError` (before, a sweep with one data point saved an empty `calibration.json` and printed "Calibration complete", after which Smart silently used its default curve); it starts the stress after the fans are set; it decides on a median of the last five peak readings and needs three consecutive hot readings for the 90 °C abort; it line-buffers stdout; it logs the sensor key when the peak reads 80 °C or more. `PeakTempFilterTests` pins the real flicker sequence.
+
+**Live evidence.**
+- Studio 1 (16 min) and Studio 2 (14 min) calibrated cleanly, six points each (60/65/70 °C → 47 %, 75 °C → 56 % / 64 %, 80 °C → 77 % / 80 %, 85 °C → 100 %), and both watch daemons switched to Smart afterwards (`runs = 1`). Both ran the calibrator build from before these fixes; the refuse-to-save guard was not needed there.
+- MacBook Pro M4 Max: four calibration attempts, none produced a curve. The guard did its job each time (`nothing was saved`, no `calibration.json`, Smart unchanged).
+
+**Limits, honestly.**
+- **The MacBook cannot be calibrated by this tool as designed.** The sweep's peak is the maximum over every `TC*`/`Tp*` key. With one stress thread at full fans, key `Tp06` (a per-core hotspot) read 85, 94.4, 91.9 and 94.6 °C, so the 84 °C ceiling is crossed on the first fan level and the sweep ends with one point. The median filter does not help: the readings really are that high. Fixing it means a different ceiling or a different sensor for the sweep, and the live Smart controller reads the same peak, so the two would have to change together. Not attempted. The MacBook runs Smart's default curve.
+- The median filter, the stress-after-fans order and the key logging are unverified on a run that completes; the Studios finished before they landed.
+- Smart on the Studios is untested above ~63 °C at its fan outputs. Compare its temperatures under sustained inference with `exo.json` before trusting it for a long run.
+- The Studios' running binary is `8b53163`; the calibrator fixes are in `main` but not installed there (the watch daemon does not use them).
+- If calibration data is ever wrong, `thermalforge calibrate --reset` clears the invoking user's file; for the Studios the file is under `/var/root`, so remove it as root.
 
 ---
 
