@@ -2,16 +2,62 @@
 
 What this fork carries that upstream ([ProducerGuy/ThermalForge](https://github.com/ProducerGuy/ThermalForge))
 does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
-(v0.2.3 plus later commits); fork `main` is that plus the four code commits below and this file.
+(v0.2.3 plus later commits); fork `main` is that plus the code commits below and this file.
 
 **Deploy from `main`.** Everything running on Adam's machines is built from this tree.
 
 | Machine | What runs | Built from |
 |---|---|---|
-| MacBook Pro (M4 Max) | menu bar app + root daemon (`setup.sh`) | `af217d3` |
+| MacBook Pro (M4 Max) | menu bar app + root daemon (`setup.sh`) | `a210a9d` |
 | Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch` | `8b53163` |
 
-Not on `main`: `fix/slow-handoff-reply` (upstream PR #69, open) and `intel-phase1` (old, diverged).
+Not on `main`: `intel-phase1` (old, diverged).
+
+---
+
+## 2026-12-05 — MacBook daemon: upstream PR #69 merged, and SIGPIPE can no longer kill it (`b8dadd6`, `a210a9d`)
+
+**Symptom.** On the MacBook the app logged `Fan command failed: setRPM — closed` 22 times on
+Dec 3, 38 on Dec 4 and 44 on Dec 5. On Dec 5 launchd also logged
+`exited due to SIGPIPE | sent by thermalforge` twice (11:37:53 and about 11:40:45 CST) and
+respawned the daemon each time, which resets the fans to auto.
+
+**Cause.**
+- `closed`: the first manual fan takeover on an M4 can take several seconds (firmware
+  unlock, retries). The client's 2 s read timeout expired mid-takeover, so the command
+  landed (the daemon logged `outcome=ok`) but the app reported a failure. The server's 5 s
+  request deadline could also pull the reply out from under a slow takeover. That is
+  upstream PR #69 (`fix/slow-handoff-reply`, `d379e86`), now merged into `main`.
+- SIGPIPE: **the writing call was not found.** Each kill came right after a slow takeover
+  whose client had already given up, so the trigger is probably the same one, but every
+  socket the daemon writes to already sets `SO_NOSIGPIPE` and the unit tests cannot
+  reproduce it.
+
+**Fix.**
+- Merge of `fix/slow-handoff-reply` (hardware verbs get a 30 s client budget; the server's
+  request deadline stops counting firmware time; the reply write has its own deadline).
+- `DaemonServer.guardAgainstSIGPIPE()`: the daemon ignores SIGPIPE process-wide, and a
+  dispatch source logs `SIGPIPE swallowed (a write reached a closed peer)` each time one
+  would have been raised, so it is counted instead of lost. The daemon spawns no children,
+  so the ignored disposition has nothing to leak into. Test: a raised SIGPIPE is logged and
+  the process survives (177 tests pass).
+
+**Live evidence** (MacBook, 2026-12-05 14:15 CST).
+- New daemon pid 6444, binary identical to the build, `runs = 1`.
+- The first fan takeover after the redeploy (20:16:21 UTC) logged no error; the one before
+  it, on the old build, had failed twice with `closed`.
+
+**Limits.**
+- Minutes of evidence, not a period. Judge it on a full day: the error counts above are
+  per day. `grep -c "closed" ~/Library/Logs/ThermalForge/thermalforge-<date>.log` should
+  stay at 0, and `log show --last 1d --predicate 'eventMessage CONTAINS "SIGPIPE swallowed"'`
+  shows any swallowed signal.
+- The SIGPIPE source is still unknown. If `SIGPIPE swallowed` appears, something is still
+  writing to a closed descriptor; the guard only stops it from being fatal.
+- The Studios run `watch` directly against the SMC with no socket, so none of this applies
+  to them.
+- If upstream squash-merges PR #69, expect a conflict on `b8dadd6` at the next sync: keep
+  upstream's version.
 
 ---
 
