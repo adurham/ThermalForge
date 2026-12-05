@@ -9,11 +9,18 @@
         <string>/usr/local/bin/thermalforge</string>
         <string>watch</string>
         <string>--profile-file</string>
-        <string>/usr/local/etc/thermalforge/exo.json</string>
+        <string>/usr/local/etc/thermalforge/smart.json</string>
         <string>--interval</string>
         <string>0.5</string>
         <string>--quiet</string>
     </array>
+    <!-- The Smart profile reads its calibration from the running user's home. Pin it so a
+         launchd job and `sudo thermalforge calibrate` (run as root, no SUDO_UID) agree. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>/var/root</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

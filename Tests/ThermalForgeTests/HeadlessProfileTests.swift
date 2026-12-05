@@ -37,6 +37,16 @@ struct HeadlessProfileTests {
         #expect(p.curve.startTemp - p.curve.stopTemp >= 5)
     }
 
+    @Test("smart.json is exactly the built-in Smart profile, so `watch` runs tickSmart")
+    func smartMatchesBuiltIn() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: repo.appendingPathComponent("Scripts/headless/smart.json"))
+        let p = try JSONDecoder().decode(FanProfile.self, from: data)
+        #expect(p == FanProfile.smart)
+        #expect(p.id == "smart")   // ThermalMonitor routes on this id
+    }
+
     @Test("exo curve never runs below the calibrated RPM at each calibration point")
     func atLeastCalibratedRPM() throws {
         let p = try Self.loadExo()
