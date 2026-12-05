@@ -537,6 +537,10 @@ struct Calibrate: ParsableCommand {
             )
         }
 
+        // Line-buffer stdout so a log file or a launchd job shows progress as it happens
+        // (a full buffer otherwise holds everything until the process exits).
+        setvbuf(stdout, nil, _IOLBF, 0)
+
         print("ThermalForge Calibration")
         print("========================")
         print("Mode: \(calMode.description)")
@@ -569,6 +573,15 @@ struct Calibrate: ParsableCommand {
         }
 
         let data = try runner.run()
+        // A sweep that ends with fewer than two data points builds an empty curve. Saving
+        // it would print "Calibration complete", replace any good calibration, and make
+        // Smart fall back to its default curve without saying so.
+        if let problem = data.validationError {
+            throw ValidationError(
+                "Calibration finished without usable measurements (\(problem)); nothing was saved. "
+                + "See the CSV log in ~/Library/Application Support/ThermalForge for what the sweep saw."
+            )
+        }
         try data.save()
 
         print("\nCalibration complete.")

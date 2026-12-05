@@ -450,7 +450,11 @@ public final class CalibrationRunner {
 
         // Phase 2: Fan-level stabilization sweep (high to low)
         log("Phase 2: Starting fan-level sweep...")
-        startStress(intensity: baselineIntensity)
+        // The stress starts only after the first fan level is set (inside the loop). On an
+        // M4 the first manual takeover takes several seconds; with the stress already
+        // running the machine heated ~1 °C/s through that window with the fans still on
+        // Apple's near-zero idle curve, so the very first reading tripped the ceiling and
+        // the sweep ended with one data point (2026-12-05, MacBook Pro M4 Max).
 
         var rawData: [(fanPct: Float, equilTemp: Float)] = []
         var abortLowerLevels = false
@@ -462,6 +466,7 @@ public final class CalibrationRunner {
             log("[\(Int(fanPct * 100))%] Setting fans to \(Int(targetRPM)) RPM — waiting for stabilization...")
 
             try fanControl.setAllFans(rpm: targetRPM)
+            startStress(intensity: baselineIntensity)   // no-op once running
 
             var readings: [Float] = []
             let deadline = Date().addingTimeInterval(TimeInterval(mode.maxWaitPerLevel))
