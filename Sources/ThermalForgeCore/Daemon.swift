@@ -465,6 +465,8 @@ public final class DaemonServer {
     /// safety keys itself — per key under smcLock — so it unit-tests via ThermalFloor
     /// and runs without head-of-line blocking in production.
     private let injectedSampler: (() -> Float?)?
+    /// SIGPIPE guard, created in run(); kept so the source isn't released.
+    private var sigpipeSource: DispatchSourceSignal?
 
     /// Phase 4 connection layer (concurrent bounded accept + framed I/O), created in run().
     private var connectionServer: ConnectionServer?
@@ -561,6 +563,10 @@ public final class DaemonServer {
     public func run() {
         DaemonLog.notice("ThermalForge daemon: listening on \(ThermalForgeDaemon.socketPath)")
 
+        // A stray write to a closed peer must never take the daemon (and the fans'
+        // only release path) down with it.
+        sigpipeSource = Self.guardAgainstSIGPIPE()
+
         // Start holding nothing with nothing pinned, before any client can connect
         // or any loop can act (#31): release fans a previous daemon or a direct
         // root write left under manual control.
@@ -595,6 +601,30 @@ public final class DaemonServer {
 
         // Main thread runs the RunLoop for wake notifications
         RunLoop.main.run()
+    }
+
+    // MARK: - SIGPIPE guard (fork)
+
+    /// Ignore SIGPIPE process-wide and log each one that would have been raised.
+    ///
+    /// Every socket the daemon writes to already sets SO_NOSIGPIPE, yet on a MacBook
+    /// Pro M4 Max launchd twice logged `exited due to SIGPIPE | sent by thermalforge`
+    /// within minutes (2026-12-05), each right after a slow first manual fan takeover
+    /// whose client had already timed out. The write that raised it was not found.
+    /// Ignoring the signal turns that write into an EPIPE the callers already handle;
+    /// the dispatch source still receives the signal, so the log line records when it
+    /// happens and nothing is silently lost. The daemon spawns no child processes, so
+    /// the ignored disposition has nothing to leak into.
+    static func guardAgainstSIGPIPE(
+        log: @escaping () -> Void = {
+            DaemonLog.error("ThermalForge daemon: SIGPIPE swallowed (a write reached a closed peer)")
+        }
+    ) -> DispatchSourceSignal {
+        signal(SIGPIPE, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGPIPE, queue: .global(qos: .utility))
+        source.setEventHandler(handler: log)
+        source.resume()
+        return source
     }
 
     // MARK: - Start and Stop (#31)

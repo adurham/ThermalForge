@@ -109,6 +109,25 @@ extension SocketSuites {
             #expect(raised == 0)
         }
 
+        @Test("Daemon SIGPIPE guard: a raised SIGPIPE is logged and the process survives")
+        func guardSwallowsAndLogs() throws {
+            let previous = signal(SIGPIPE, SIG_DFL)
+            defer { signal(SIGPIPE, previous) }
+
+            let logged = DispatchSemaphore(value: 0)
+            let source = DaemonServer.guardAgainstSIGPIPE(log: { logged.signal() })
+            defer { source.cancel() }
+
+            // The default action would terminate the test runner right here.
+            raise(SIGPIPE)
+            #expect(logged.wait(timeout: .now() + SocketTestLimits.wait) == .success)
+
+            var current = sigaction()
+            #expect(sigaction(SIGPIPE, nil, &current) == 0)
+            // 1 = SIG_IGN (the handler type isn't Equatable, so compare its bits).
+            #expect(unsafeBitCast(current.__sigaction_u.__sa_handler, to: Int.self) == 1)
+        }
+
         @Test("Client: daemon closes before replying — request throws, no SIGPIPE")
         func clientSurvivesVanishedDaemon() throws {
             let path = "/tmp/tf-sigpipe-client-\(getpid()).sock"
