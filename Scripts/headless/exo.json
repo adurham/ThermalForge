@@ -1,0 +1,17 @@
+{
+  "id": "exo",
+  "name": "Exo inference (headless)",
+  "curve": {
+    "stopTemp": 53.0,
+    "startTemp": 58.0,
+    "ceilingTemp": 92.0,
+    "maxRPMPercent": 1.0,
+    "handsOff": false,
+    "alwaysOn": false,
+    "curveShape": "easeOut",
+    "rampUpPerSec": 0.138,
+    "rampDownPerSec": 0.041,
+    "sustainedTriggerSec": 2.0,
+    "instantEngage": false
+  }
+}

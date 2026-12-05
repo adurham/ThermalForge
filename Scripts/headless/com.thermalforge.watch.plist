@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.thermalforge.watch</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/thermalforge</string>
+        <string>watch</string>
+        <string>--profile-file</string>
+        <string>/usr/local/etc/thermalforge/exo.json</string>
+        <string>--interval</string>
+        <string>0.5</string>
+        <string>--quiet</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/var/log/thermalforge-watch.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/thermalforge-watch.log</string>
+</dict>
+</plist>

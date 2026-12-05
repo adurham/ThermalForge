@@ -354,19 +354,36 @@ struct Watch: ParsableCommand {
     @Option(name: .shortAndLong, help: "Profile: silent, balanced, performance, max")
     var profile: String = "balanced"
 
+    @Option(name: .long, help: "Load the profile from this JSON file instead of a built-in (headless hosts, e.g. a launchd job)")
+    var profileFile: String?
+
     @Option(name: .shortAndLong, help: "Poll interval in seconds (default 0.1 = 100ms)")
     var interval: Double = 0.1
 
     @Flag(name: .long, help: "Output JSON on each update")
     var json: Bool = false
 
+    @Flag(name: .long, help: "Log a status line only when the state changes and once a minute (for launchd logs)")
+    var quiet: Bool = false
+
     func run() throws {
         warnIfDaemonVersionMismatch()
-        let profiles = FanProfile.builtIn
-        guard let selectedProfile = profiles.first(where: { $0.id == profile }) else {
-            throw ValidationError(
-                "Unknown profile '\(profile)'. Options: \(profiles.map(\.id).joined(separator: ", "))"
-            )
+        let selectedProfile: FanProfile
+        if let path = profileFile {
+            do {
+                let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                selectedProfile = try JSONDecoder().decode(FanProfile.self, from: data)
+            } catch {
+                throw ValidationError("Can't load profile file '\(path)': \(error.localizedDescription)")
+            }
+        } else {
+            let profiles = FanProfile.builtIn
+            guard let builtIn = profiles.first(where: { $0.id == profile }) else {
+                throw ValidationError(
+                    "Unknown profile '\(profile)'. Options: \(profiles.map(\.id).joined(separator: ", "))"
+                )
+            }
+            selectedProfile = builtIn
         }
 
         let fc = try FanControl()
@@ -385,6 +402,11 @@ struct Watch: ParsableCommand {
             case .resetAuto: try fc.resetAuto()
             }
         }
+
+        // --quiet: one line when the state label changes, otherwise one a minute.
+        var lastLoggedLabel = ""
+        var lastLoggedAt = Date.distantPast
+        let quiet = self.quiet
 
         monitor.onUpdate = { [json] status, activeProfile, state in
             if json {
@@ -410,24 +432,45 @@ struct Watch: ParsableCommand {
                 case .active(let name): stateLabel = name
                 case .safetyOverride: stateLabel = "SAFETY"
                 }
-                let timestamp = ISO8601DateFormatter().string(from: Date())
+                let now = Date()
+                if quiet, stateLabel == lastLoggedLabel, now.timeIntervalSince(lastLoggedAt) < 60 {
+                    return
+                }
+                lastLoggedLabel = stateLabel
+                lastLoggedAt = now
+                let timestamp = ISO8601DateFormatter().string(from: now)
                 print("[\(timestamp)] CPU: \(String(format: "%.0f", cpuTemp))°C  GPU: \(String(format: "%.0f", gpuTemp))°C  Fan: \(fan0) RPM  [\(stateLabel)]")
+                fflush(stdout)
             }
         }
 
-        // Set up signal handler for clean shutdown
-        signal(SIGINT) { _ in
-            print("\nResetting fans to auto...")
-            if let resetFC = try? FanControl() {
-                try? resetFC.resetAuto()
+        // Clean shutdown on Ctrl-C and on launchd's SIGTERM (a stop, a bootout, a
+        // reboot) or a hangup: hand the fans back to Apple instead of leaving them
+        // pinned at the last manual target. SIGKILL can't be caught; launchd's
+        // KeepAlive restarts the job and the control loop takes the fans again.
+        var shutdownSources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                print("\nResetting fans to auto...")
+                monitor.stop()
+                if let resetFC = try? FanControl() {
+                    try? resetFC.resetAuto()
+                }
+                fflush(stdout)
+                Darwin.exit(0)
             }
-            Darwin.exit(0)
+            source.resume()
+            shutdownSources.append(source)
         }
 
         monitor.start(interval: interval)
 
-        // Keep the process alive
-        RunLoop.main.run()
+        // Keep the process alive (and the signal sources with it)
+        withExtendedLifetime(shutdownSources) {
+            RunLoop.main.run()
+        }
     }
 }
 
