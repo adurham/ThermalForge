@@ -108,6 +108,15 @@ public final class ThermalMonitor {
     /// seconds-based persistence (measured elapsed time, so a cadence change
     /// can't rescale the windows). See SafetyGovernor.
     private var safetyGovernor = SafetyGovernor()
+    /// Smart on a calibration that names a sensor: recent valid hotspot readings (the guard
+    /// against the hottest core outrunning the sensor the table was built on), and when the
+    /// sensor was last seen.
+    private var hotspotWindow: [(at: Date, value: Float)] = []
+    private var controlSensorMissingSince: Date?
+    private var lastControlTemp: Float?
+    private static let hotspotWindowSeconds: TimeInterval = 10
+    /// Without the control sensor for this long, hand the fans back to Apple.
+    private static let sensorLossSeconds: TimeInterval = 10
     private var lastGovernorTick: Date?
 
     // MARK: - Process Buffer
@@ -281,18 +290,49 @@ public final class ThermalMonitor {
             return
         }
 
+        // Smart on a calibration that names a sensor reads THAT sensor (see CalibrationData.metric),
+        // with two guards: the fans go to 100 % if any core's hotspot is genuinely hot, and they go
+        // back to Apple if the sensor disappears. Everything else keeps the peak.
+        var controlTemp = maxTemp
+        var smartBlind = false
+        if activeProfile.id == "smart", let sensor = calibration?.controlKey {
+            if let t = status.controlTemperature(sensor: sensor) {
+                controlSensorMissingSince = nil
+                controlTemp = t
+                if let hot = SweepMath.validHotspot(status.temperatures) { hotspotWindow.append((now, hot)) }
+                hotspotWindow.removeAll { now.timeIntervalSince($0.at) > Self.hotspotWindowSeconds }
+                controlTemp = SmartGuards.controlTemp(base: controlTemp, hotspotWindowMax: hotspotWindow.map(\.value).max())
+                lastControlTemp = controlTemp
+            } else {
+                if controlSensorMissingSince == nil { controlSensorMissingSince = now }
+                controlTemp = lastControlTemp ?? maxTemp
+                if now.timeIntervalSince(controlSensorMissingSince!) >= Self.sensorLossSeconds {
+                    smartBlind = true
+                    if fansCurrentlyRunning {
+                        TFLogger.shared.safety("Smart: control sensor \(sensor) missing for \(Int(Self.sensorLossSeconds)) s — fans back to Apple")
+                        applyCommand(.resetAuto)
+                        fansCurrentlyRunning = false
+                        lastAppliedRPMPercent = 0
+                        state = .idle
+                    }
+                }
+            }
+        }
+
         // Sustained trigger: track consecutive ticks above start threshold.
         // Per-profile duration — converted to tick count at runtime.
-        let startThreshold = activeProfile.curve.startTemp
-        if maxTemp >= startThreshold {
+        let startThreshold = activeProfile.id == "smart" ? smartFloorTemp : activeProfile.curve.startTemp
+        if controlTemp >= startThreshold {
             sustainedAboveCount += 1
         } else {
             sustainedAboveCount = 0
         }
 
         // Profile-specific logic
-        if activeProfile.id == "smart" {
-            tickSmart(status: status, peakTemp: maxTemp)
+        if smartBlind {
+            // Control sensor lost: nothing to act on until it returns.
+        } else if activeProfile.id == "smart" {
+            tickSmart(status: status, peakTemp: controlTemp)
         } else {
             tickCurve(status: status, peakTemp: maxTemp)
         }
@@ -379,6 +419,11 @@ public final class ThermalMonitor {
     /// All profiles share the same off threshold — 50°C matches Apple's observed stop range
     private static let smartStopTemp: Float = 50.0
 
+    /// Where Smart switches on and off: the calibration's own, from its idle capture, or the
+    /// built-in 53 / 50 °C (right for the peak metric).
+    private var smartFloorTemp: Float { calibration?.floorTemp ?? Self.smartFloor }
+    private var smartStopTempNow: Float { calibration?.stopTemp ?? Self.smartStopTemp }
+
     private func tickSmart(status: ThermalStatus, peakTemp: Float) {
         // Sample temperature history at monitor cadence (2s) for stable rate-of-change
         if tickCounter % Self.monitorCadence == 0 {
@@ -391,22 +436,22 @@ public final class ThermalMonitor {
         let minPct = minRPM / maxRPM
 
         // Below stop threshold and fans running: turn off (with hysteresis)
-        if peakTemp < Self.smartStopTemp && fansCurrentlyRunning && rateOfChange() <= 0 {
+        if peakTemp < smartStopTempNow && fansCurrentlyRunning && rateOfChange() <= 0 {
             applyCommand(.resetAuto)
             lastAppliedRPMPercent = 0
             fansCurrentlyRunning = false
             state = .idle
-            TFLogger.shared.fan("Smart fans off: \(String(format: "%.1f", peakTemp))°C below \(Int(Self.smartStopTemp))°C")
+            TFLogger.shared.fan("Smart fans off: \(String(format: "%.1f", peakTemp))°C below \(Int(smartStopTempNow))°C")
             return
         }
 
         // Below floor and fans not running: stay off
-        if peakTemp < Self.smartFloor && !fansCurrentlyRunning {
+        if peakTemp < smartFloorTemp && !fansCurrentlyRunning {
             return
         }
 
         // In hysteresis band (50-53°C): maintain current state
-        if peakTemp >= Self.smartStopTemp && peakTemp < Self.smartFloor && !fansCurrentlyRunning {
+        if peakTemp >= smartStopTempNow && peakTemp < smartFloorTemp && !fansCurrentlyRunning {
             return
         }
 
@@ -428,13 +473,13 @@ public final class ThermalMonitor {
 
             if rate > 0 {
                 // Rising: boost proportionally to rate and proximity to ceiling
-                let urgency = min(max((peakTemp - Self.smartFloor) / (Self.smartCeiling - Self.smartFloor), 0), 1)
+                let urgency = min(max((peakTemp - smartFloorTemp) / (Self.smartCeiling - smartFloorTemp), 0), 1)
                 targetPct = min(targetPct + rate * 0.15 * (1 + urgency), 1.0)
             }
         } else {
             // Uncalibrated: S-curve (matches profile curveShape)
-            let range = Self.smartCeiling - Self.smartFloor
-            let position = min(max((peakTemp - Self.smartFloor) / range, 0), 1)
+            let range = Self.smartCeiling - smartFloorTemp
+            let position = min(max((peakTemp - smartFloorTemp) / range, 0), 1)
             targetPct = position * position * (3 - 2 * position)
 
             if rate > 0 {

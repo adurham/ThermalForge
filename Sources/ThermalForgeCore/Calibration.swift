@@ -17,9 +17,28 @@ public struct CalibrationData: Codable {
     public let minRPM: Int
     public let calibratedAt: String
     public let mode: String?
+    /// What temperature the measurements are in: nil or "peak" for the hottest key of each
+    /// snapshot (every calibration made by `thermalforge calibrate`), or "key:<NAME>" for one
+    /// named sensor, folded with the GPU peak (calibrations built from a fixed-load sweep).
+    public let metric: String?
+    /// Where Smart switches on and off for THIS machine and metric, from the idle capture.
+    /// nil means Smart's built-in 53 / 50 °C, which suit the peak metric.
+    public let floorTemp: Float?
+    public let stopTemp: Float?
     public let measurements: [Measurement]
 
-    public init(machine: String, fans: Int, maxRPM: Int, minRPM: Int, calibratedAt: String, mode: String? = nil, measurements: [Measurement]) {
+    /// The sensor Smart must read live for this calibration to mean anything, if it names one.
+    public var controlKey: String? {
+        guard let metric, metric.hasPrefix("key:"), metric.count > 4 else { return nil }
+        return String(metric.dropFirst(4))
+    }
+
+    public init(machine: String, fans: Int, maxRPM: Int, minRPM: Int, calibratedAt: String, mode: String? = nil,
+                metric: String? = nil, floorTemp: Float? = nil, stopTemp: Float? = nil,
+                measurements: [Measurement]) {
+        self.metric = metric
+        self.floorTemp = floorTemp
+        self.stopTemp = stopTemp
         self.machine = machine
         self.fans = fans
         self.maxRPM = maxRPM
@@ -391,9 +410,6 @@ public final class CalibrationRunner {
         [1.0, 0.80, 0.60, 0.45, minPct]
     }
 
-    /// Temperature targets for the control curve output
-    private static let controlCurveTemps: [Float] = [60, 65, 70, 75, 80, 85]
-
     /// Ceiling: record data and skip remaining lower fan levels
     private static let ceilingTemp: Float = 84.0
 
@@ -604,44 +620,9 @@ public final class CalibrationRunner {
     /// Control curve: (targetTemp, holdingRPMPercent) — higher temp = higher fan (for Smart).
     /// Formula: fan_control(T) = (1.0 + minPct) - F_equil(T)
     private func buildControlCurve(rawData: [(fanPct: Float, equilTemp: Float)], minPct: Float) -> [CalibrationData.Measurement] {
-        guard rawData.count >= 2 else { return [] }
-
-        // Sort raw data by equilibrium temp ascending
-        let sorted = rawData.sorted { $0.equilTemp < $1.equilTemp }
-
-        var measurements: [CalibrationData.Measurement] = []
-
-        for target in Self.controlCurveTemps {
-            // Interpolate equilibrium fan speed for this target temp
-            let fEquil = interpolateEquilFanSpeed(temp: target, data: sorted)
-
-            // Flip: control fan speed = (1.0 + minPct) - equilibrium fan speed
-            var controlFan = (1.0 + minPct) - fEquil
-            controlFan = min(max(controlFan, minPct), 1.0)
-
-            measurements.append(CalibrationData.Measurement(
-                targetTemp: target,
-                holdingRPMPercent: controlFan
-            ))
-        }
-
-        return measurements
+        CalibrationCurve.build(rawData: rawData, minPct: minPct)
     }
 
-    /// Interpolate the equilibrium fan speed for a given temperature from raw data.
-    private func interpolateEquilFanSpeed(temp: Float, data: [(fanPct: Float, equilTemp: Float)]) -> Float {
-        guard !data.isEmpty else { return 0.5 }
-        if temp <= data.first!.equilTemp { return data.first!.fanPct }
-        if temp >= data.last!.equilTemp { return data.last!.fanPct }
-
-        for i in 0..<(data.count - 1) {
-            if temp >= data[i].equilTemp && temp <= data[i + 1].equilTemp {
-                let t = (temp - data[i].equilTemp) / (data[i + 1].equilTemp - data[i].equilTemp)
-                return data[i].fanPct + t * (data[i + 1].fanPct - data[i].fanPct)
-            }
-        }
-        return data.last!.fanPct
-    }
 
     private func waitForCooldown(below threshold: Float) {
         for _ in 0..<60 {
@@ -837,5 +818,42 @@ struct PeakTempFilter {
         let sorted = values.sorted()
         let mid = sorted.count / 2
         return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+    }
+}
+
+
+// MARK: - Control curve (shared by the calibrator and sweep-based calibration)
+
+public enum CalibrationCurve {
+    /// Temperature targets the control curve is reported at.
+    public static let controlCurveTemps: [Float] = [60, 65, 70, 75, 80, 85]
+
+    /// Turn (fan %, equilibrium temperature) points into Smart's temperature -> fan % table:
+    /// interpolate the equilibrium fan speed at each target, then flip it so a hotter reading asks
+    /// for a faster fan than merely holding it. Needs at least two points, else empty.
+    public static func build(rawData: [(fanPct: Float, equilTemp: Float)], minPct: Float) -> [CalibrationData.Measurement] {
+        guard rawData.count >= 2 else { return [] }
+        let sorted = rawData.sorted { $0.equilTemp < $1.equilTemp }
+        var measurements: [CalibrationData.Measurement] = []
+        for target in controlCurveTemps {
+            let fEquil = interpolateEquilFanSpeed(temp: target, data: sorted)
+            var controlFan = (1.0 + minPct) - fEquil
+            controlFan = min(max(controlFan, minPct), 1.0)
+            measurements.append(CalibrationData.Measurement(targetTemp: target, holdingRPMPercent: controlFan))
+        }
+        return measurements
+    }
+
+    static func interpolateEquilFanSpeed(temp: Float, data: [(fanPct: Float, equilTemp: Float)]) -> Float {
+        guard !data.isEmpty else { return 0.5 }
+        if temp <= data.first!.equilTemp { return data.first!.fanPct }
+        if temp >= data.last!.equilTemp { return data.last!.fanPct }
+        for i in 0..<(data.count - 1) {
+            if temp >= data[i].equilTemp && temp <= data[i + 1].equilTemp {
+                let t = (temp - data[i].equilTemp) / (data[i + 1].equilTemp - data[i].equilTemp)
+                return data[i].fanPct + t * (data[i + 1].fanPct - data[i].fanPct)
+            }
+        }
+        return data.last!.fanPct
     }
 }

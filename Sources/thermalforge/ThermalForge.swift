@@ -24,6 +24,7 @@ struct ThermalForge: ParsableCommand {
             Watch.self,
             Calibrate.self,
             Sweep.self,
+            CalibrateFromSweep.self,
             Log.self,
             Install.self,
             Uninstall.self,
@@ -674,6 +675,86 @@ struct Sweep: ParsableCommand {
             throw ExitCode.failure
         }
         print("Done. Log: \(url.path)")
+    }
+}
+
+// MARK: - Calibrate from a sweep
+
+struct CalibrateFromSweep: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "calibrate-from-sweep",
+        abstract: "Build this machine's Smart calibration from a `thermalforge sweep` recording",
+        discussion: """
+            Reads the CSV, takes the median of the named sensor over the last 60 seconds of each fan
+            level, and builds the same temperature-to-fan table `calibrate` does. The calibration
+            names the sensor, so Smart reads it live; switch-on and switch-off temperatures come from
+            the recording's idle capture. Saved to your own Application Support folder: no sudo.
+            Restart the menu bar app to pick it up. Delete calibration.json to go back to Smart's
+            default curve.
+            """
+    )
+
+    @Argument(help: "The sweep CSV")
+    var csv: String
+
+    @Option(name: .long, help: "Sensor to calibrate on (an SMC temperature key in the CSV header)")
+    var sensor: String = "TCMb"
+
+    @Flag(name: .long, help: "Print the calibration without saving it")
+    var dryRun: Bool = false
+
+    func run() throws {
+        guard geteuid() != 0 || UserDataLocation.current.kind == .sudoUser else {
+            throw ValidationError("Run this as your own user: the calibration is saved in your Application Support folder.")
+        }
+        guard let text = try? String(contentsOfFile: csv, encoding: .utf8) else {
+            throw ValidationError("Can't read \(csv)")
+        }
+        let analysis: SweepCalibration.Analysis
+        do { analysis = try SweepCalibration.analyze(csv: text, key: sensor) }
+        catch { throw ValidationError("\(error)") }
+
+        let fc = try FanControl()
+        let info = try fc.fanInfo(0)
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        var buffer = [CChar](repeating: 0, count: Swift.max(size, 1))
+        sysctlbyname("hw.model", &buffer, &size, nil, 0)
+
+        let data = SweepCalibration.calibration(
+            from: analysis, machine: String(cString: buffer), fans: try fc.fanCount(),
+            maxRPM: Int(info.maxRPM), minRPM: Int(info.minRPM),
+            calibratedAt: ISO8601DateFormatter().string(from: Date()))
+        if let problem = data.validationError {
+            throw ValidationError("The sweep does not make a usable calibration (\(problem)); nothing was saved.")
+        }
+
+        print("Sensor: \(sensor) (folded with the GPU peak)")
+        print("Fan level  →  \(sensor) at the end of the dwell")
+        for l in analysis.levels {
+            print(String(format: "  %3.0f%%       %5.1f °C   (%d readings)", l.fanPct * 100, l.equilTemp, l.samples))
+        }
+        if let drift = analysis.drift {
+            print(String(format: "Drift, last 100%% dwell vs first: %+.1f °C%@", drift, abs(drift) > 2 ? "  (more than 2 °C: the machine was still soaking)" : ""))
+        } else {
+            print("Drift check: the run ended before it.")
+        }
+        if let floor = data.floorTemp, let stop = data.stopTemp, let p95 = analysis.idleP95 {
+            print(String(format: "Idle (fans on Apple auto): 95%% of readings ≤ %.1f °C  →  Smart on at %.0f °C, off at %.0f °C", p95, floor, stop))
+        } else {
+            print("No idle capture in the file: Smart keeps its 53 / 50 °C.")
+        }
+        print("Smart will ask for:")
+        for m in data.measurements {
+            print(String(format: "  %.0f °C → %.0f%% fan", m.targetTemp, m.holdingRPMPercent * 100))
+        }
+        if dryRun {
+            print("Dry run: nothing saved.")
+        } else {
+            try data.save()
+            print("Saved to \(CalibrationData.filePath.path)")
+            print("Quit and reopen the menu bar app to use it.")
+        }
     }
 }
 

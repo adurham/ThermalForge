@@ -70,6 +70,19 @@ extension ThermalStatus {
 }
 
 extension ThermalStatus {
+    /// The control temperature for a calibration built on one named sensor: that sensor's valid
+    /// reading, or the GPU peak if that is hotter. nil when the sensor is missing or reads its
+    /// "no data" floor. Used by Smart when the loaded calibration names a sensor.
+    public func controlTemperature(sensor: String) -> Float? {
+        guard let value = temperatures[sensor], value > SweepMath.floorReading, value < 130 else { return nil }
+        let gpuPeak = temperatures
+            .filter { ($0.key.hasPrefix("TG") || $0.key.hasPrefix("Tg")) && $0.value > SweepMath.floorReading && $0.value < 130 }
+            .values.max() ?? 0
+        return max(value, gpuPeak)
+    }
+}
+
+extension ThermalStatus {
     /// Classified safety samples for the rebuilt thermal governor, from this
     /// snapshot. Only the keys the governor knows about are included; the rest of
     /// the snapshot is ignored. See `FanControl.safetyTemperatureKeys`.
