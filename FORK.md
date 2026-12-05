@@ -13,6 +13,12 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 
 Not on `main`: `intel-phase1` (old, diverged).
 
+**Relaunching the app after `setup.sh`:** use `open -g -a /Applications/ThermalForge.app`, never
+`open -g -j`. On 2026-12-05 two redeploys relaunched it with `-j` (launch hidden); the app ran and
+macOS logged the menu bar click reaching it, but the menu never opened. Quitting it and relaunching
+with plain `-g` fixed it (confirmed by Adam's click, not by any log). `-g` alone does not take
+focus. The cause is inferred from that one before/after, not traced in the code.
+
 ---
 
 ## 2026-12-05 — MacBook daemon: upstream PR #69 merged, and SIGPIPE can no longer kill it (`b8dadd6`, `a210a9d`)
