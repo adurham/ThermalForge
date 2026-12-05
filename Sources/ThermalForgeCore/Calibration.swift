@@ -366,10 +366,16 @@ public final class CalibrationRunner {
 
     /// Read peak CPU temperature right now
     private func peakCPUTemp() -> Float {
-        guard let status = try? fanControl.status() else { return 0 }
-        return status.temperatures
+        peakCPUReading().temp
+    }
+
+    /// The peak CPU reading and the key it came from, so a log can name a flickering sensor.
+    private func peakCPUReading() -> (temp: Float, key: String) {
+        guard let status = try? fanControl.status() else { return (0, "") }
+        let best = status.temperatures
             .filter { k, _ in k.hasPrefix("TC") || k.hasPrefix("Tp") }
-            .values.max() ?? 0
+            .max { $0.value < $1.value }
+        return (best?.value ?? 0, best?.key ?? "")
     }
 
     /// Cleanup: always stop stress, reset fans, close CSV on any exit path
@@ -483,7 +489,9 @@ public final class CalibrationRunner {
             var hotStrikes = 0
 
             while Date() < deadline {
-                let rawTemp = peakCPUTemp()
+                let reading = peakCPUReading()
+                let rawTemp = reading.temp
+                if rawTemp >= 80 { log("  peak \(reading.key) \(String(format: "%.1f", rawTemp))°C") }
 
                 // CSV logging (raw, so the log shows what the sensors really did)
                 let fan0rpm = (try? fanControl.fanInfo(0))?.actualRPM ?? 0
