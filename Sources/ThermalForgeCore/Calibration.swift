@@ -393,6 +393,8 @@ public final class CalibrationRunner {
 
     /// Safety: abort and max fans
     private static let safetyTemp: Float = 90.0
+    /// Consecutive raw readings at or above safetyTemp that trigger the abort.
+    private static let safetyStrikes = 3
 
     /// Run full calibration. Blocks until complete.
     public func run() throws -> CalibrationData {
@@ -472,18 +474,27 @@ public final class CalibrationRunner {
             let deadline = Date().addingTimeInterval(TimeInterval(mode.maxWaitPerLevel))
             var stabilized = false
 
-            while Date() < deadline {
-                let temp = peakCPUTemp()
-                readings.append(temp)
+            // The peak over every TC/Tp key is dominated by whichever core the stress thread
+            // sits on: on a MacBook Pro M4 Max it read 68.9, 81.1, 83.0, 67.9, 67.7, 85.7 °C in
+            // consecutive samples at full fans. A single such spike tripped the ceiling and
+            // ended the sweep after one point, so decisions use a median of recent samples and
+            // the hard safety abort needs a sustained run of hot readings.
+            var peakFilter = PeakTempFilter()
+            var hotStrikes = 0
 
-                // CSV logging
+            while Date() < deadline {
+                let rawTemp = peakCPUTemp()
+
+                // CSV logging (raw, so the log shows what the sensors really did)
                 let fan0rpm = (try? fanControl.fanInfo(0))?.actualRPM ?? 0
                 let fan1rpm = fanCount > 1 ? ((try? fanControl.fanInfo(1))?.actualRPM ?? 0) : 0
                 let ts = isoFormatter.string(from: Date())
-                csvWrite("\(ts),\(String(format: "%.2f", fanPct)),\(String(format: "%.1f", temp)),\(Int(fan0rpm)),\(Int(fan1rpm)),stabilizing")
+                csvWrite("\(ts),\(String(format: "%.2f", fanPct)),\(String(format: "%.1f", rawTemp)),\(Int(fan0rpm)),\(Int(fan1rpm)),stabilizing")
 
-                // Safety: abort if too hot
-                if temp >= Self.safetyTemp {
+                // Safety: abort if too hot, for several readings in a row (not one spike)
+                hotStrikes = rawTemp >= Self.safetyTemp ? hotStrikes + 1 : 0
+                if hotStrikes >= Self.safetyStrikes {
+                    let temp = rawTemp
                     log("[\(Int(fanPct * 100))%] Safety at \(String(format: "%.0f", temp))°C — maxing fans, skipping lower levels")
                     try fanControl.setMax()
                     Thread.sleep(forTimeInterval: 30)
@@ -491,6 +502,14 @@ public final class CalibrationRunner {
                     abortLowerLevels = true
                     break
                 }
+
+                // Wait for enough samples to take a median before judging the ceiling or
+                // stabilization.
+                guard let temp = peakFilter.add(rawTemp) else {
+                    Thread.sleep(forTimeInterval: 2)
+                    continue
+                }
+                readings.append(temp)
 
                 // Ceiling: record and skip lower levels
                 if temp >= Self.ceilingTemp {
@@ -781,5 +800,34 @@ public final class CalibrationRunner {
 
     private func log(_ message: String) {
         onProgress?(message)
+    }
+}
+
+
+// MARK: - Peak temperature filter
+
+/// Median of the last few raw peak readings, so one flickering hotspot key can't decide the
+/// sweep. Returns nil until it has `minimumSamples`, so the first reading alone can't either.
+struct PeakTempFilter {
+    let window: Int
+    let minimumSamples: Int
+    private var recent: [Float] = []
+
+    init(window: Int = 5, minimumSamples: Int = 3) {
+        self.window = window
+        self.minimumSamples = minimumSamples
+    }
+
+    mutating func add(_ raw: Float) -> Float? {
+        recent.append(raw)
+        if recent.count > window { recent.removeFirst() }
+        guard recent.count >= minimumSamples else { return nil }
+        return Self.median(recent)
+    }
+
+    static func median(_ values: [Float]) -> Float {
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
     }
 }
