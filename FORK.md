@@ -9,7 +9,7 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 | Machine | What runs | Built from |
 |---|---|---|
 | MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb` from a sweep) + root daemon | app `cbac31e`, daemon `a210a9d` |
-| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated | `8b53163` (binary), `smart.json` + plist from `main` |
+| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated | `c3af700` (binary, sha256 `e71a7201495fb7c4…`), `smart.json` + plist from `main`; previous binary at `/usr/local/bin/thermalforge.prev` |
 
 Not on `main`: `intel-phase1` (old, diverged).
 
@@ -44,7 +44,7 @@ focus. The cause is inferred from that one before/after, not traced in the code.
 - Under heavy load `TCMb` itself swings 62-83 °C within seconds as threads move between cores, so the fan RPM wobbles about ±600 around its median; the ramp-down governor smooths it.
 - Fans run at about 84 % under a sustained heavy load, and are off at idle (the default curve kept them on at idle).
 - Not shadow-tested or replayed against logs (the plan called for both); validated by the three live trials only. Legacy-calibration parity is by construction (the new paths are gated on the calibration naming a sensor, and `floorTemp`/`stopTemp` default to 53/50) plus a decode test, not by a replay.
-- The root daemon is unchanged (`a210a9d`); the new app is installed from `cbac31e`. The Studios are unaffected.
+- The root daemon is unchanged (`a210a9d`); the new app is installed from `cbac31e`. The Studios run the same `main` build (`c3af700`) as their `watch` binary since 2026-12-05 18:08 (Studio 1) and 18:13 (Studio 2): each daemon was restarted cleanly, and under a 90 s load of 6 busy workers both engaged Smart on their existing peak-metric calibration at 75 °C with fans around 2,100-2,900 RPM and switched off within 40 s of the load ending, as before; no `SAFETY` lines.
 - **Roll back:** `rm ~/Library/Application\ Support/ThermalForge/calibration.json; pkill -x ThermalForgeApp; open -g -a /Applications/ThermalForge.app` returns Smart to its default curve. The previous app bundle is at `~/ThermalForge.app.bak-20261205`.
 - **Redo it:** quit the app, `thermalforge sweep`, then `thermalforge calibrate-from-sweep <csv> --sensor TCMb`, then `open -g -a /Applications/ThermalForge.app`.
 
