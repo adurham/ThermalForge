@@ -8,7 +8,7 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 
 | Machine | What runs | Built from |
 |---|---|---|
-| MacBook Pro (M4 Max) | menu bar app + root daemon (`setup.sh`) | `a210a9d` |
+| MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb` from a sweep) + root daemon | app `cbac31e`, daemon `a210a9d` |
 | Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated | `8b53163` (binary), `smart.json` + plist from `main` |
 
 Not on `main`: `intel-phase1` (old, diverged).
@@ -18,6 +18,35 @@ Not on `main`: `intel-phase1` (old, diverged).
 macOS logged the menu bar click reaching it, but the menu never opened. Quitting it and relaunching
 with plain `-g` fixed it (confirmed by Adam's click, not by any log). `-g` alone does not take
 focus. The cause is inferred from that one before/after, not traced in the code.
+
+---
+
+## 2026-12-05 — MacBook calibrated from a fixed-load sweep, on `TCMb` (`f38a282`, `cbac31e`)
+
+**Symptom.** `thermalforge calibrate` could not calibrate the MacBook Pro M4 Max (five attempts, see the entry below), and Smart there ran its default curve with fans on at idle.
+
+**Cause.** The calibrator decides from the hottest `TC*`/`Tp*` key. On this machine the `Tp*` per-core keys cycle between real readings, every key at exactly 40.0 (a core that is idle), and missing from the snapshot, and the readings in the first seconds after the fans spin up are far hotter than the plateau. A rise-rate load search plus "wait until that key stabilizes" cannot work on it.
+
+**Fix.**
+- `thermalforge sweep` (new): runs as the user through the daemon (supervised holds, so the heartbeat watchdog returns the fans to Apple within ~15 s if it dies; the daemon's thermal floor stays armed). Quit the menu bar app first. 60 s idle capture, a thread ladder at 100 % fans (1, 2, 4, 8, 12; keeps the heaviest step with nominal thermal pressure and a hotspot median under 100 °C), then a fixed 180 s dwell at 100 / 80 / 60 / 45 / 30 % fans and a repeat at 100 %. Logs every temperature key, both fans' RPM and thermal pressure at 2 Hz. A hotspot at 105 °C for 5 s, or serious pressure, stops it with the fans at maximum.
+- `thermalforge calibrate-from-sweep <csv> --sensor TCMb` (new, no sudo): median of the sensor over the last 60 s of each dwell, the same table builder as `calibrate` (now `CalibrationCurve`), switch-on and switch-off from the idle capture (95th percentile + 3 °C, 5 °C apart). The calibration records `metric: key:TCMb`, `floorTemp`, `stopTemp`.
+- Smart reads the named sensor (folded with the GPU peak) only when the loaded calibration names one. Guards: a valid hotspot at 95 °C or more in the last 10 s raises the control temperature to at least 80, at 105 °C or more to 100 (fans to maximum); the sensor missing for 10 s hands the fans back to Apple. Every existing calibration has no metric and behaves exactly as before.
+- Reproduce the metric choice with `Scripts/analyze_sweep.py docs/data/sweep-macbookpro-m4max-20261205.csv`.
+
+**Evidence.**
+- Sweep (12 busy threads, last 60 s of each dwell): `TCMb` 64.2 / 67.0 / 71.8 / 80.2 / 90.3 °C at 100 / 80 / 60 / 45 / 30 % fans; every candidate sensor rose monotonically as the fans dropped. Fan authority over noise (change from 100 % to 30 % divided by the worst median absolute deviation in a window): `tp_median` 24.9, `TCDX` 24.8, `gpu_max` 23.8, `TCMb` 20.9, `top3_mean` 8.8, `hotspot_max` 7.9. `TCMb` was chosen over `TCDX` for its larger range (26.1 vs 24.8 °C), and both are `TC*` keys that never dropped out; `--sensor TCDX` is a one-flag change.
+- Resulting table: 65 °C → 35 % fan, 70 → 62 %, 75 → 75 %, 80 → 84 %, 85 → 92 %; Smart on at 64 °C and off at 59 °C (idle `TCMb` 55.5-60.8 °C with fans off).
+- Three bounded live trials on the real app (`docs/data/trial-...-3workers.csv` is the third): the first two aborted on limits that were set too tight (a heavy 12-thread load takes this chip to 100-110 °C in seconds; with 8 heavy threads `TCMb` read 103-105 °C at maximum fans with no CPU throttling). The third, 3 heavy threads for 5 minutes then 4 minutes idle: Smart engaged about 15 s after the load started, fans 6,000-7,900 RPM (median 6,606), `TCMb` 62-83.5 °C, hotspot at most 97 °C, CPU speed limit 100 throughout; after the load ended Smart switched off within about 20 s, Apple's auto held 2,320 RPM for about 80 s and then the fans stopped.
+
+**Limits, honestly.**
+- The sweep's load was much lighter than a heavy floating-point busy loop: 12 sweep threads at full fans read `TCMb` 64 °C, while 8 `awk` sin/cos workers at full fans read 105 °C. (Likely the sweep loop's value decays toward zero; not checked.) So the table describes a light-to-moderate load, and heavier loads sit at the top of it: 100 % fans at 90 °C and above.
+- Each dwell was still warming when it ended (`TCMb` at 30 % fans rose from 81.6 to 91.5 °C inside its dwell), so the table is optimistic at the low fan levels; the table's built-in mirror (it asks for more fan than merely holding) makes up for some of it. The run stopped at the 30 % level on its 105 °C hotspot limit, so there is no drift check.
+- Under heavy load `TCMb` itself swings 62-83 °C within seconds as threads move between cores, so the fan RPM wobbles about ±600 around its median; the ramp-down governor smooths it.
+- Fans run at about 84 % under a sustained heavy load, and are off at idle (the default curve kept them on at idle).
+- Not shadow-tested or replayed against logs (the plan called for both); validated by the three live trials only. Legacy-calibration parity is by construction (the new paths are gated on the calibration naming a sensor, and `floorTemp`/`stopTemp` default to 53/50) plus a decode test, not by a replay.
+- The root daemon is unchanged (`a210a9d`); the new app is installed from `cbac31e`. The Studios are unaffected.
+- **Roll back:** `rm ~/Library/Application\ Support/ThermalForge/calibration.json; pkill -x ThermalForgeApp; open -g -a /Applications/ThermalForge.app` returns Smart to its default curve. The previous app bundle is at `~/ThermalForge.app.bak-20261205`.
+- **Redo it:** quit the app, `thermalforge sweep`, then `thermalforge calibrate-from-sweep <csv> --sensor TCMb`, then `open -g -a /Applications/ThermalForge.app`.
 
 ---
 
@@ -35,9 +64,9 @@ hand-built `exo.json` curve; the MacBook runs Smart on its default curve.
 - MacBook Pro M4 Max: four calibration attempts, none produced a curve. The guard did its job each time (`nothing was saved`, no `calibration.json`, Smart unchanged).
 
 **Limits, honestly.**
-- **The MacBook cannot be calibrated by this tool as designed.** The sweep's peak is the maximum over every `TC*`/`Tp*` key. With one stress thread at full fans, key `Tp06` (a per-core hotspot) read 85, 94.4, 91.9 and 94.6 °C, so the 84 °C ceiling is crossed on the first fan level and the sweep ends with one point. The median filter does not help: the readings really are that high. Fixing it means a different ceiling or a different sensor for the sweep, and the live Smart controller reads the same peak, so the two would have to change together.
+- **(Superseded by the sweep entry above.) The MacBook cannot be calibrated by `thermalforge calibrate` as designed.** The sweep's peak is the maximum over every `TC*`/`Tp*` key. With one stress thread at full fans, key `Tp06` (a per-core hotspot) read 85, 94.4, 91.9 and 94.6 °C, so the 84 °C ceiling is crossed on the first fan level and the sweep ends with one point. The median filter does not help: the readings really are that high. Fixing it means a different ceiling or a different sensor for the sweep, and the live Smart controller reads the same peak, so the two would have to change together.
 - **Tried and abandoned (2026-12-05): a robust metric.** Sampled twice a second, this MacBook's `Tp*` keys cycle between real readings (the hotspot bouncing 62-77 °C), all but three keys reading exactly 40.0, and most keys missing from the snapshot, so the peak swings 55 <-> 78 °C every few seconds. A `RobustCPUTemp` (hold each key's last real reading across a dropout, mean of the three hottest, 3 s smoothing, recorded in the calibration as `metric: robust`, read live by Smart only for such a calibration) passed 189 tests but failed on the machine: the calibrator's load-finding step measures a 10 s rise, the smoothed metric made that signal weak and late, and it raised the load to 0.5 with the fans on Apple's own curve until the CPU read 104-108 °C. Closing the Terminal window did not stop the root script (sudo ignored the hangup), and the daemon was left unloaded until a second Touch ID run bootstrapped it. The code is kept as a local branch `wip/robust-metric-1707` in the MacBook's `~/repos/ThermalForge`, not on `main`. The finding that matters is the sensor behaviour: Smart's own live peak flickers the same way on this machine, which is a likely source of noise in its rate-of-change boost.
-- The MacBook runs Smart's default curve.
+- Until the sweep entry above, the MacBook ran Smart's default curve.
 - The median filter, the stress-after-fans order and the key logging are unverified on a run that completes; the Studios finished before they landed.
 - Smart on the Studios is untested above ~63 °C at its fan outputs. Compare its temperatures under sustained inference with `exo.json` before trusting it for a long run.
 - The Studios' running binary is `8b53163`; the calibrator fixes are in `main` but not installed there (the watch daemon does not use them).
