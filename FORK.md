@@ -9,6 +9,7 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 | Machine | What runs | Built from |
 |---|---|---|
 | MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb` from a sweep) + root daemon | app `cbac31e`, daemon `a210a9d` |
+| Corporate MacBook Pro (M4 Pro, `mlhvyy0pwxmn`, macOS 27.2.1) | menu bar app (Smart, calibrated on `TCMb`, dwell switch-off) + root daemon | app `c466e35`, daemon `main` as of `7b7a1f6` |
 | Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated | `c3af700` (binary, sha256 `e71a7201495fb7c4…`), `smart.json` + plist from `main`; previous binary at `/usr/local/bin/thermalforge.prev` |
 
 Not on `main`: `intel-phase1` (old, diverged).
@@ -18,6 +19,35 @@ Not on `main`: `intel-phase1` (old, diverged).
 macOS logged the menu bar click reaching it, but the menu never opened. Quitting it and relaunching
 with plain `-g` fixed it (confirmed by Adam's click, not by any log). `-g` alone does not take
 focus. The cause is inferred from that one before/after, not traced in the code.
+
+---
+
+## 2026-12-07 — Corporate MacBook Pro M4 Pro: installed, calibrated, and a switch-off that does not hunt (`39f2a5f`, `c466e35`)
+
+**Install.** The machine already ran an October upstream build (daemon and app, 24 `Fan command failed ... closed` errors a day). Updated to fork `main`: daemon and CLI by `thermalforge install` in one root step (the corp Mac's `sudo` takes a forwarded SSH agent key through `pam_ssh_agent`; the 1Password approval was the gate), app bundle rebuilt, old binary, plist and app kept in `~/thermalforge-backup-20261207`. The checkout at `~/repos/ThermalForge` is a clone of the fork (public https works; `git@github.com` also works with Adam's key).
+
+**Symptom.** The first sweep-based calibration made Smart flip the fans on and off 9 times in 4 minutes under a moderate load (2 busy loops).
+
+**Cause.** `thermalforge sweep`'s default load barely warms an M4 Pro: 12 threads read `TCMb` 51 °C at full fans (6 `awk` loops read 80+), so the calibration spanned 51-65 °C, inside the fans-off idle noise band (`TCMb` 52-64 °C). The table went 86 % -> 99 % fan across Smart's switch-on point, and Smart's switch-off was instant (below the stop point and not rising), so full fans took the sensor under the stop point in seconds and Smart shut off again. A table only works if full fans under the sweep load land between Smart's switch-off and switch-on points, so the minimum fan sits at the temperature the machine idles at.
+
+**Fix.**
+- `thermalforge sweep --sensor TCMb --target 62 --heavy`: picks the heaviest load whose sensor reads within 2 °C of the target at full fans (finer thread steps; an SIMD FMA kernel, throughput-bound instead of latency-bound). The default sweep is unchanged.
+- `CalibrationData.stopDwellSeconds` (optional; `calibrate-from-sweep` sets 60): Smart smooths the control temperature (6 s time constant) and switches the fans off only from the minimum fan speed, after 90 s on and 60 s continuously under the stop point. Calibrations without the field keep the instant switch-off, so the Studios and the MacBook calibration are unchanged.
+- `calibrate-from-sweep --idle-from <csv>`: take Smart's switch-on/off points from another recording's idle phase. The second sweep started soon after another run, so its own idle capture read 40 °C (the machine still cooling) and would have put the switch-on point at 44 °C, under idle; the idle phase of the first sweep (`TCMb` p95 61.5 °C) was used. The command now warns when the idle capture reads under 45 °C.
+
+**Evidence** (`docs/data/*corp*`).
+- Second sweep (6 threads of the FMA kernel, ladder chose 6 of 1,2,3,4,6,8): `TCMb` 63.0 / 64.8 / 67.6 / 72.7 / 84.2 °C at 100 / 80 / 60 / 45 / 23 % fans, noise 0.9 °C, drift +3.8 °C over the run. Resulting table: 60 °C -> 23 %, 65 -> 45 %, 70 -> 70 %, 75 -> 83 %, 80 -> 92 %, 85 -> 100 %; Smart on at 65 °C, off at 60 °C.
+- Trial on the real app: moderate load (2 `awk` loops, 4 min): 1 fan transition (the initial switch-on), fans 1,700-4,000 RPM, `TCMb` 52-74 °C (9 transitions before). Heavy load (6 loops, 2.5 min): 0 transitions, fans 5,300-5,800 RPM, `TCMb` 78-82 °C, CPU speed limit 100 throughout. Cool-down: fans ramped to 1,350 RPM and went back to Apple about 60 s after `TCMb` fell under 60 °C; 1 transition.
+- 209 tests pass. No app errors since the install.
+
+**Limits, honestly.**
+- The calibration is anchored to a 6-thread FMA load; the table is a temperature-to-fan map for that load, as everywhere in this fork. Loads that are much heavier than the heavy trial sit at the top of it (100 % fans from 85 °C).
+- The drift check read +3.8 °C: the 100 % point was still soaking, so the table is a few degrees optimistic at the cool end.
+- Loads and traffic of a real work day were not replayed; the two trials are the evidence. The moderate case could still produce a slow cycle (fans at the minimum between runs of a periodic job), bounded by the 90 s on-time and 60 s dwell.
+- The new switch-off is in the app, not the daemon; the corp daemon is the earlier `main` build.
+- The corp Mac's `sudo` still carries the `pam_ssh_agent` line (`/opt/homebrew/lib/libpam_ssh_agent.so file=~/.ssh/authorized_keys`) that was removed from the personal MacBook on 2026-10-18 as a privilege-escalation risk (a user-writable Homebrew library loaded into setuid `sudo`). It is how root was reached here. Left as found; it is a managed machine and Adam's call.
+- **Roll back:** `rm ~/Library/Application\ Support/ThermalForge/calibration.json; defaults write com.thermalforge.app selectedProfile balanced; pkill -x ThermalForgeApp; open -g -a /Applications/ThermalForge.app`. Full restore of the October install: copy `~/thermalforge-backup-20261207/{thermalforge,ThermalForge.app}` back with a root step.
+- **Redo it:** quit the app; `thermalforge sweep --sensor TCMb --target 62 --heavy --ladder-seconds 75`; `thermalforge calibrate-from-sweep <csv> --sensor TCMb --idle-from <an earlier recording with a steady idle>`; rebuild the app bundle; relaunch with `open -g -a`.
 
 ---
 
