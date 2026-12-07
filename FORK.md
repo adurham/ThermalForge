@@ -8,9 +8,11 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 
 | Machine | What runs | Built from |
 |---|---|---|
-| MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb` from a sweep) + root daemon | app `cbac31e`, daemon `a210a9d` |
-| Corporate MacBook Pro (M4 Pro, `mlhvyy0pwxmn`, macOS 27.2.1) | menu bar app (Smart, calibrated on `TCMb`, dwell switch-off) + root daemon | app `c466e35`, daemon `main` as of `7b7a1f6` |
-| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated | `c3af700` (binary, sha256 `e71a7201495fb7c4…`), `smart.json` + plist from `main`; previous binary at `/usr/local/bin/thermalforge.prev` |
+| MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb`, instant switch-off: its calibration predates `stopDwellSeconds`) + root daemon | `e43520b` (2026-12-07 11:36) |
+| Corporate MacBook Pro (M4 Pro, `mlhvyy0pwxmn`, macOS 27.2.1) | menu bar app (Smart, calibrated on `TCMb`, dwell switch-off) + root daemon | `e43520b` (2026-12-07 11:35) |
+| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated (peak metric, instant switch-off) | `e43520b` (binary sha256 `1f2aef2c1c1d…`, 2026-12-07 11:33 / 11:34); `smart.json` + plist from `main`; previous binary at `/usr/local/bin/thermalforge.prev` |
+
+**Keep every machine on `main`.** After a push to `main`, rebuild and reinstall on all four (Studios: swap `/usr/local/bin/thermalforge`, restart `com.thermalforge.watch`; laptops: `sudo thermalforge install` plus `thermalforge build-app --dest /Applications/ThermalForge.app`, then `open -g -a /Applications/ThermalForge.app`). 2026-12-07: all four brought to `e43520b`; the daemon, CLI and app binaries on each laptop were checked byte-for-byte against the build in its checkout.
 
 Not on `main`: `intel-phase1` (old, diverged).
 
