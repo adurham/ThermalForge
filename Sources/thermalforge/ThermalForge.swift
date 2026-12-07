@@ -627,6 +627,15 @@ struct Sweep: ParsableCommand {
     @Option(name: .long, help: "Seconds per load-ladder step")
     var ladderSeconds: Double = 60
 
+    @Option(name: .long, help: "Sensor you will calibrate on (with --target), e.g. TCMb")
+    var sensor: String?
+
+    @Option(name: .long, help: "Pick the load so this sensor reads about this many °C at full fans (needs --sensor). Smart's table puts the minimum fan at that temperature, so use a value between Smart's switch-off and switch-on points, e.g. 62")
+    var target: Float?
+
+    @Flag(name: .long, help: "Use a heavier, throughput-bound stress kernel (for chips the default load barely warms)")
+    var heavy: Bool = false
+
     func run() throws {
         guard geteuid() != 0 else {
             throw ValidationError("Run this as your own user, not root: the daemon owns the fans and checks who is asking.")
@@ -644,6 +653,11 @@ struct Sweep: ParsableCommand {
         var config = FixedLoadSweep.Config()
         config.dwellSeconds = dwell
         config.ladderSeconds = ladderSeconds
+        if target != nil && sensor == nil { throw ValidationError("--target needs --sensor") }
+        config.sensor = sensor
+        config.sensorTarget = target
+        config.heavyKernel = heavy
+        if heavy || target != nil { config.ladder = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16] }
 
         let fc = try FanControl()
         let sweep = FixedLoadSweep(fanControl: fc, config: config, outURL: url) { print($0) }
@@ -743,6 +757,9 @@ struct CalibrateFromSweep: ParsableCommand {
             print(String(format: "Idle (fans on Apple auto): 95%% of readings ≤ %.1f °C  →  Smart on at %.0f °C, off at %.0f °C", p95, floor, stop))
         } else {
             print("No idle capture in the file: Smart keeps its 53 / 50 °C.")
+        }
+        if let dwell = data.stopDwellSeconds {
+            print(String(format: "Switch-off: only from the minimum fan, after %.0f s on and %.0f s under the stop point (no instant off).", 90.0, dwell))
         }
         print("Smart will ask for:")
         for m in data.measurements {

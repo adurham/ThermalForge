@@ -46,19 +46,32 @@ public enum SweepMath {
         /// Median over the step's last samples of the hottest valid CPU key.
         public let hotspotMedian: Float?
         public let worstPressure: ThermalPressureLevel
-        public init(threads: Int, hotspotMedian: Float?, worstPressure: ThermalPressureLevel) {
+        /// Median of the calibration sensor over the same samples (nil when none was named).
+        public let sensorMedian: Float?
+        public init(threads: Int, hotspotMedian: Float?, worstPressure: ThermalPressureLevel, sensorMedian: Float? = nil) {
             self.threads = threads; self.hotspotMedian = hotspotMedian; self.worstPressure = worstPressure
+            self.sensorMedian = sensorMedian
         }
     }
 
     /// The heaviest load to calibrate at: the last step, climbing in order, that kept thermal
     /// pressure nominal and the hotspot median under `hotspotLimit`. Stops at the first step
     /// that fails. nil if even the lightest step fails.
-    public static func selectLoad(_ steps: [LadderStep], hotspotLimit: Float) -> Int? {
+    ///
+    /// With `sensorTarget` the load is chosen by what it does to the calibration sensor instead
+    /// of by how hot the hottest core gets: the heaviest step whose sensor median at full fans
+    /// is within `sensorSlack` of the target. Smart's table puts the minimum fan at the
+    /// temperature full fans reach under the sweep load, so that temperature must sit between
+    /// Smart's switch-off and switch-on points; a load that is hotter than that at full fans
+    /// gives a table that keeps the fans at minimum until the machine is already hot.
+    public static func selectLoad(_ steps: [LadderStep], hotspotLimit: Float,
+                                  sensorTarget: Float? = nil, sensorSlack: Float = 2) -> Int? {
         var chosen: Int?
         for step in steps {
             let hot = step.hotspotMedian ?? 0
-            if step.worstPressure == .nominal && hot < hotspotLimit { chosen = step.threads } else { break }
+            guard step.worstPressure == .nominal && hot < hotspotLimit else { break }
+            if let target = sensorTarget, (step.sensorMedian ?? 0) > target + sensorSlack { break }
+            chosen = step.threads
         }
         return chosen
     }
@@ -71,10 +84,37 @@ public enum SweepMath {
 
 /// N busy threads of floating-point work, restartable at a different N.
 final class SweepStress {
+    /// `.trig` is the original dependent-chain sin/cos loop: latency-bound, so it leaves most of
+    /// the floating-point units idle and barely warms a MacBook Pro M4 Pro (12 threads read
+    /// 51 °C at full fans where 6 `awk` loops read 80+). `.fma` keeps eight independent SIMD
+    /// accumulators busy, which is throughput-bound and much hotter per thread.
+    enum Kernel { case trig, fma }
+
     private final class Generation { let lock = NSLock(); var alive = true }
     private var generation: Generation?
 
     var threadCount = 0
+    let kernel: Kernel
+    init(kernel: Kernel = .trig) { self.kernel = kernel }
+
+    private static func fmaBurn(_ gen: Generation) {
+        let m = SIMD4<Float>(repeating: 0.999_999)
+        let c = SIMD4<Float>(repeating: 0.000_001)
+        var a0 = SIMD4<Float>(repeating: 1.1), a1 = SIMD4<Float>(repeating: 1.2)
+        var a2 = SIMD4<Float>(repeating: 1.3), a3 = SIMD4<Float>(repeating: 1.4)
+        var a4 = SIMD4<Float>(repeating: 1.5), a5 = SIMD4<Float>(repeating: 1.6)
+        var a6 = SIMD4<Float>(repeating: 1.7), a7 = SIMD4<Float>(repeating: 1.8)
+        while true {
+            gen.lock.lock(); let alive = gen.alive; gen.lock.unlock()
+            if !alive { break }
+            for _ in 0..<200_000 {
+                a0 = a0 * m + c; a1 = a1 * m + c; a2 = a2 * m + c; a3 = a3 * m + c
+                a4 = a4 * m + c; a5 = a5 * m + c; a6 = a6 * m + c; a7 = a7 * m + c
+            }
+            // Never true, but the compiler can't know, so the loop above is not optimized away.
+            if (a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7).sum() < -1 { print("") }
+        }
+    }
 
     func set(threads: Int) {
         stop()
@@ -82,8 +122,10 @@ final class SweepStress {
         let gen = Generation()
         generation = gen
         threadCount = threads
+        let kernel = self.kernel
         for _ in 0..<threads {
             let t = Thread {
+                if kernel == .fma { Self.fmaBurn(gen); return }
                 while true {
                     gen.lock.lock(); let alive = gen.alive; gen.lock.unlock()
                     if !alive { break }
@@ -111,6 +153,12 @@ public final class FixedLoadSweep {
         public var idleSeconds: Double = 60
         public var ladder: [Int] = [1, 2, 4, 8, 12]
         public var ladderSeconds: Double = 60
+        /// The sensor Smart will be calibrated on, and the temperature it should read at full
+        /// fans under the chosen load (see `SweepMath.selectLoad`). Both nil = the original
+        /// behaviour: heaviest load under the hotspot limit.
+        public var sensor: String?
+        public var sensorTarget: Float?
+        public var heavyKernel = false
         public var dwellSeconds: Double = 180
         public var coolSeconds: Double = 120
         public var sampleInterval: Double = 2
@@ -144,7 +192,7 @@ public final class FixedLoadSweep {
     private let config: Config
     private let outURL: URL
     private let log: (String) -> Void
-    private let stress = SweepStress()
+    private let stress: SweepStress
     private var csv: FileHandle?
     private var keys: [String] = []
     private var lastHeartbeat = Date.distantPast
@@ -160,6 +208,7 @@ public final class FixedLoadSweep {
         self.config = config
         self.outURL = outURL
         self.log = log
+        self.stress = SweepStress(kernel: config.heavyKernel ? .fma : .trig)
     }
 
     /// Always safe to call: stop the load and give the fans back.
@@ -296,10 +345,16 @@ public final class FixedLoadSweep {
                 do {
                     let seen = try hold(config.ladderSeconds, phase: "ladder", fanPct: 1.0)
                     let tail = seen.suffix(max(seen.count / 2, 1))
+                    let sensor = config.sensor
                     step = SweepMath.LadderStep(
                         threads: threads,
                         hotspotMedian: SweepMath.median(tail.compactMap { SweepMath.validHotspot($0.temperatures) }),
-                        worstPressure: seen.map(\.pressure).max() ?? .nominal)
+                        worstPressure: seen.map(\.pressure).max() ?? .nominal,
+                        sensorMedian: sensor.flatMap { s in
+                            SweepMath.median(tail.compactMap { o in
+                                o.temperatures[s].flatMap { $0 > SweepMath.floorReading && $0 < 130 ? $0 : nil }
+                            })
+                        })
                 } catch let reason as AbortReason {
                     // Too hot or too much pressure on a ladder step only means this load is too
                     // heavy: end the climb, let the machine recover, and use the step before.
@@ -320,10 +375,12 @@ public final class FixedLoadSweep {
                     break
                 }
                 steps.append(step)
-                log("  \(threads) thread(s): hotspot median \(step.hotspotMedian.map { String(format: "%.1f", $0) } ?? "n/a") °C, pressure \(step.worstPressure)")
-                if SweepMath.selectLoad(steps, hotspotLimit: config.ladderHotspotLimit) != threads { break }
+                log("  \(threads) thread(s): hotspot median \(step.hotspotMedian.map { String(format: "%.1f", $0) } ?? "n/a") °C, \(config.sensor ?? "sensor") \(step.sensorMedian.map { String(format: "%.1f", $0) } ?? "n/a") °C, pressure \(step.worstPressure)")
+                if SweepMath.selectLoad(steps, hotspotLimit: config.ladderHotspotLimit,
+                                        sensorTarget: config.sensorTarget) != threads { break }
             }
-            guard let load = SweepMath.selectLoad(steps, hotspotLimit: config.ladderHotspotLimit) else {
+            guard let load = SweepMath.selectLoad(steps, hotspotLimit: config.ladderHotspotLimit,
+                                                  sensorTarget: config.sensorTarget) else {
                 log("Even the lightest load was too hot or not nominal; nothing to sweep")
                 return nil
             }

@@ -114,6 +114,10 @@ public final class ThermalMonitor {
     private var hotspotWindow: [(at: Date, value: Float)] = []
     private var controlSensorMissingSince: Date?
     private var lastControlTemp: Float?
+    /// Smart with a calibration that carries `stopDwellSeconds`: a smoothed control temperature
+    /// and the gate that decides when the fans may go back to Apple.
+    private var smartSmoother = SmoothedTemp()
+    private var smartStopGate = SmartStopGate()
     private static let hotspotWindowSeconds: TimeInterval = 10
     /// Without the control sensor for this long, hand the fans back to Apple.
     private static let sensorLossSeconds: TimeInterval = 10
@@ -229,6 +233,8 @@ public final class ThermalMonitor {
                 }
             }
 
+            smartSmoother.reset()
+            smartStopGate.reset()
             state = .idle
         }
     }
@@ -317,6 +323,12 @@ public final class ThermalMonitor {
                     }
                 }
             }
+        }
+
+        // A calibration that carries stopDwellSeconds is smoothed (the sensor flickers 5-10 °C at
+        // idle) and gets the dwell switch-off.
+        if activeProfile.id == "smart", calibration?.stopDwellSeconds != nil, !smartBlind {
+            controlTemp = smartSmoother.update(controlTemp, now: now)
         }
 
         // Sustained trigger: track consecutive ticks above start threshold.
@@ -435,8 +447,17 @@ public final class ThermalMonitor {
         let minRPM = status.fans.first.map { Float($0.minRPM) } ?? 2317
         let minPct = minRPM / maxRPM
 
-        // Below stop threshold and fans running: turn off (with hysteresis)
-        if peakTemp < smartStopTempNow && fansCurrentlyRunning && rateOfChange() <= 0 {
+        // Below stop threshold and fans running: turn off (with hysteresis). A calibration with
+        // stopDwellSeconds uses SmartStopGate; every other calibration keeps the instant rule.
+        let stopNow: Bool
+        if let dwell = calibration?.stopDwellSeconds {
+            stopNow = fansCurrentlyRunning && smartStopGate.shouldStop(
+                temp: peakTemp, stop: smartStopTempNow,
+                atMinFan: lastAppliedRPMPercent <= minPct + 0.01, now: Date(), dwell: TimeInterval(dwell))
+        } else {
+            stopNow = peakTemp < smartStopTempNow && fansCurrentlyRunning && rateOfChange() <= 0
+        }
+        if stopNow {
             applyCommand(.resetAuto)
             lastAppliedRPMPercent = 0
             fansCurrentlyRunning = false
@@ -514,6 +535,7 @@ public final class ThermalMonitor {
 
             if !fansCurrentlyRunning {
                 TFLogger.shared.fan("Smart fans on: \(Int(targetRPM)) RPM at \(String(format: "%.1f", peakTemp))°C")
+                smartStopGate.fansTurnedOn(at: Date())
             }
 
             lastAppliedRPMPercent = targetPct

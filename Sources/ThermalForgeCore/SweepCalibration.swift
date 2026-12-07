@@ -112,6 +112,7 @@ public enum SweepCalibration {
                                calibratedAt: calibratedAt, mode: "sweep",
                                metric: "key:\(analysis.key)",
                                floorTemp: limits?.floor, stopTemp: limits?.stop,
+                               stopDwellSeconds: 60,
                                measurements: curve)
     }
 }

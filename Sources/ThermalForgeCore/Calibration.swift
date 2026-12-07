@@ -25,6 +25,10 @@ public struct CalibrationData: Codable {
     /// nil means Smart's built-in 53 / 50 °C, which suit the peak metric.
     public let floorTemp: Float?
     public let stopTemp: Float?
+    /// When set, Smart switches the fans off through `SmartStopGate` (temperature smoothed, minimum
+    /// fan only, a minimum on time, and this many seconds continuously under the stop point)
+    /// instead of the instant rule. nil keeps the original behaviour.
+    public let stopDwellSeconds: Float?
     public let measurements: [Measurement]
 
     /// The sensor Smart must read live for this calibration to mean anything, if it names one.
@@ -35,10 +39,11 @@ public struct CalibrationData: Codable {
 
     public init(machine: String, fans: Int, maxRPM: Int, minRPM: Int, calibratedAt: String, mode: String? = nil,
                 metric: String? = nil, floorTemp: Float? = nil, stopTemp: Float? = nil,
-                measurements: [Measurement]) {
+                stopDwellSeconds: Float? = nil, measurements: [Measurement]) {
         self.metric = metric
         self.floorTemp = floorTemp
         self.stopTemp = stopTemp
+        self.stopDwellSeconds = stopDwellSeconds
         self.machine = machine
         self.fans = fans
         self.maxRPM = maxRPM
