@@ -22,6 +22,9 @@ public enum SweepCalibration {
         public let idleP95: Float?
         /// Last drift-check dwell minus the first 100 % dwell; nil when the run ended before it.
         public let drift: Float?
+        public init(key: String, levels: [Level], idleP95: Float?, drift: Float?) {
+            self.key = key; self.levels = levels; self.idleP95 = idleP95; self.drift = drift
+        }
     }
 
     public enum Failure: Error, CustomStringConvertible {
@@ -94,6 +97,27 @@ public enum SweepCalibration {
             drift = t.median - first.equilTemp
         }
         return Analysis(key: key, levels: levels, idleP95: p95, drift: drift)
+    }
+
+    /// 95th percentile of `key` over the idle phase of a recording, or nil if it has none. Lets a
+    /// calibration take its switch-on/off points from a different recording than the sweep: the
+    /// idle phase of a sweep started soon after another run reads a machine that is still cooling
+    /// (2026-12-07: 40 °C where the machine idles at 52-62 °C), which would put Smart's switch-on
+    /// point under the idle temperature.
+    public static func idleP95(csv: String, key: String) -> Float? {
+        let lines = csv.split(whereSeparator: \.isNewline).map(String.init)
+        guard let headerLine = lines.first else { return nil }
+        let header = headerLine.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        guard let phaseIdx = header.firstIndex(of: "phase"), let col = header.firstIndex(of: key) else { return nil }
+        var idle: [Float] = []
+        for line in lines.dropFirst() {
+            let f = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard f.count > max(phaseIdx, col), f[phaseIdx] == "idle", let v = Float(f[col]),
+                  v > SweepMath.floorReading, v < 130 else { continue }
+            idle.append(v)
+        }
+        idle.sort()
+        return idle.isEmpty ? nil : idle[min(idle.count - 1, Int(Double(idle.count) * 0.95))]
     }
 
     /// Smart's switch-on and switch-off temperatures from the idle capture: three degrees above

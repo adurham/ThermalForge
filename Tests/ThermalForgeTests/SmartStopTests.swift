@@ -131,4 +131,16 @@ struct SmartStopTests {
         """.data(using: .utf8)!
         #expect(try JSONDecoder().decode(CalibrationData.self, from: old).stopDwellSeconds == nil)
     }
+
+    @Test("idleP95 reads only the idle phase and skips floor readings")
+    func idleP95Reads() {
+        var csv = "ts,phase,fan_pct,threads,pressure,fan0_rpm,fan1_rpm,fan_mode,TCMb\n"
+        for v in [52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0] {
+            csv += "t,idle,0.00,0,0,0,0,system,\(v)\n"
+        }
+        csv += "t,idle,0.00,0,0,0,0,system,40.0\n"       // the sensor's floor: not a temperature
+        csv += "t,sweep,1.00,6,0,5700,5700,manual,99.0\n"  // not idle
+        #expect(SweepCalibration.idleP95(csv: csv, key: "TCMb") == 61.0)
+        #expect(SweepCalibration.idleP95(csv: csv, key: "TCDX") == nil)
+    }
 }

@@ -714,6 +714,9 @@ struct CalibrateFromSweep: ParsableCommand {
     @Option(name: .long, help: "Sensor to calibrate on (an SMC temperature key in the CSV header)")
     var sensor: String = "TCMb"
 
+    @Option(name: .long, help: "Take Smart's switch-on/off points from the idle phase of THIS recording instead of the sweep's own (use it when the sweep started while the machine was still cooling from an earlier run)")
+    var idleFrom: String?
+
     @Flag(name: .long, help: "Print the calibration without saving it")
     var dryRun: Bool = false
 
@@ -724,9 +727,19 @@ struct CalibrateFromSweep: ParsableCommand {
         guard let text = try? String(contentsOfFile: csv, encoding: .utf8) else {
             throw ValidationError("Can't read \(csv)")
         }
-        let analysis: SweepCalibration.Analysis
+        var analysis: SweepCalibration.Analysis
         do { analysis = try SweepCalibration.analyze(csv: text, key: sensor) }
         catch { throw ValidationError("\(error)") }
+        if let path = idleFrom {
+            guard let other = try? String(contentsOfFile: path, encoding: .utf8),
+                  let p95 = SweepCalibration.idleP95(csv: other, key: sensor) else {
+                throw ValidationError("No idle readings of \(sensor) in \(path)")
+            }
+            analysis = SweepCalibration.Analysis(key: analysis.key, levels: analysis.levels, idleP95: p95, drift: analysis.drift)
+            print("Idle reference: \(path)")
+        } else if let p95 = analysis.idleP95, p95 < 45 {
+            print(String(format: "Warning: the idle capture reads only %.1f °C. If the machine was still cooling from an earlier run, rerun with --idle-from <an earlier recording>.", p95))
+        }
 
         let fc = try FanControl()
         let info = try fc.fanInfo(0)
