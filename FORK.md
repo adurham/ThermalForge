@@ -8,11 +8,30 @@ does not. Newest entry on top. Upstream `main` at the time of writing: `42bb534`
 
 | Machine | What runs | Built from |
 |---|---|---|
-| MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb`, instant switch-off: its calibration predates `stopDwellSeconds`) + root daemon | `e43520b` (2026-12-07 11:36) |
-| Corporate MacBook Pro (M4 Pro, `mlhvyy0pwxmn`, macOS 27.2.1) | menu bar app (Smart, calibrated on `TCMb`, dwell switch-off) + root daemon | `e43520b` (2026-12-07 11:35) |
-| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated (peak metric, instant switch-off) | `e43520b` (binary sha256 `1f2aef2c1c1d…`, 2026-12-07 11:33 / 11:34); `smart.json` + plist from `main`; previous binary at `/usr/local/bin/thermalforge.prev` |
+| MacBook Pro (M4 Max) | menu bar app (Smart, calibrated on `TCMb`, instant switch-off: its calibration predates `stopDwellSeconds`) + root daemon, both signed | `43135d4` (code = `e43520b`; rebuilt + signed 2026-12-17 13:26; signed `thermalforge` sha256 `1759287c7e669cef…`, app bundle `com.thermalforge.app` signed) |
+| Corporate MacBook Pro (M4 Pro, `mlhvyy0pwxmn`, macOS 27.2.1) | menu bar app (Smart, calibrated on `TCMb`, dwell switch-off) + root daemon, both signed | `43135d4` (code = `e43520b`; signed 2026-12-17 13:30; signed `thermalforge` sha256 `b346d5cc8dcc3538…`, app bundle `com.thermalforge.app` signed) |
+| Mac Studio 1, Mac Studio 2 (M4 Max, headless) | root LaunchDaemon `com.thermalforge.watch`, Smart profile, calibrated (peak metric, instant switch-off), signed | `43135d4` (code = `e43520b`; signed `thermalforge` sha256 `8d5773b1546a6876…`, installed 2026-12-17 13:24 / 13:25); `smart.json` + plist from `main`; previous (unsigned) binary at `/usr/local/bin/thermalforge.prev` |
 
-**Keep every machine on `main`.** After a push to `main`, rebuild and reinstall on all four (Studios: swap `/usr/local/bin/thermalforge`, restart `com.thermalforge.watch`; laptops: `sudo thermalforge install` plus `thermalforge build-app --dest /Applications/ThermalForge.app`, then `open -g -a /Applications/ThermalForge.app`). 2026-12-07: all four brought to `e43520b`; the daemon, CLI and app binaries on each laptop were checked byte-for-byte against the build in its checkout.
+**Signed since 2026-12-17.** Every installed ThermalForge binary and app bundle is signed with Adam's
+personal Apple Developer ID Application certificate `Developer ID Application: ADAM MICHAEL DURHAM
+(486RRY789Y)` (team `486RRY789Y`, hardened runtime + secure timestamp, `codesign --force --options
+runtime --timestamp`). Signing happens on the personal MacBook in the GUI session (its login keychain
+holds the key; `codesign` over ssh fails `errSecInternalComponent`) via the one-shot LaunchAgent
+helper `~/tf-sign/sign-gui.sh`; the corp Mac's and the Studios' artifacts are signed there and copied
+back. Bare binaries keep identifier `thermalforge`; the app bundle is identifier
+`com.thermalforge.app`. The signed app bundle the laptops install is assembled at
+`.build/ThermalForge.app` (not `.build/release/ThermalForgeApp`, which stays the unsigned build
+input). Check with the fleet check (it now also requires the Developer ID authority); procedure is in
+`~/.hermes/scripts/thermalforge/README.md`.
+
+**Keep every machine on `main`.** After a push to `main`, rebuild, sign and reinstall on all four (see
+`~/.hermes/scripts/thermalforge/README.md`; Studios: swap `/usr/local/bin/thermalforge`, restart
+`com.thermalforge.watch`; laptops: `thermalforge install` plus the signed `.build/ThermalForge.app`
+bundle, then `open -g -a /Applications/ThermalForge.app`). 2026-12-07: all four brought to `e43520b`;
+the daemon, CLI and app binaries on each laptop were checked byte-for-byte against the build in its
+checkout. 2026-12-17: signed with the Developer ID and installed on all four (MacBook 13:26, corp
+13:30, Studio 1 13:24, Studio 2 13:25); macOS 27.3 all four, daemons running, apps relaunched, no
+calibration or profile data touched.
 
 Not on `main`: `intel-phase1` (old, diverged).
 
